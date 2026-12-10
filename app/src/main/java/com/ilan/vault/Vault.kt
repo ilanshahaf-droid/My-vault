@@ -1,0 +1,205 @@
+package com.ilan.vault
+
+import android.content.Context
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Encrypted storage on disk (app-private folder, excluded from Android backups). */
+object Vault {
+    private lateinit var dir: File
+    fun init(ctx: Context) {
+        if (!::dir.isInitialized) dir = ctx.applicationContext.filesDir
+        Prefs.init(ctx)
+    }
+
+    private val metaFile get() = File(dir, "vault_meta.json")
+    private val dataFile get() = File(dir, "vault_data.json")
+    fun exists() = metaFile.exists()
+
+    private fun readMeta() = JSONObject(metaFile.readText())
+    private fun writeAtomic(f: File, text: String) {
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+    }
+
+    fun create(password: CharArray) {
+        val salt = Crypto.random(16)
+        val kek = Crypto.deriveKey(password, salt, Crypto.KDF_ITERATIONS)
+        val dek = Crypto.random(32)
+        val w = Crypto.seal(kek, dek, "dek"); kek.fill(0)
+        val meta = JSONObject().put("v", 1).put("kdf", "pbkdf2-sha256").put("iter", Crypto.KDF_ITERATIONS)
+            .put("salt", Crypto.b64(salt)).put("wIv", Crypto.b64(w.iv)).put("wCt", Crypto.b64(w.ct))
+        writeAtomic(metaFile, meta.toString())
+        Session.open(dek, emptyList())
+        save()
+    }
+
+    /** Returns the vault key, or null if the password is wrong. Slow (key stretching) – call off the UI thread. */
+    fun unwrapWithPassword(password: CharArray): ByteArray? {
+        val m = readMeta()
+        val kek = Crypto.deriveKey(password, Crypto.unb64(m.getString("salt")), m.getInt("iter"))
+        return try {
+            Crypto.open(kek, Crypto.unb64(m.getString("wIv")), Crypto.unb64(m.getString("wCt")), "dek")
+        } catch (_: Exception) { null } finally { kek.fill(0) }
+    }
+
+    fun unlockWithKey(dek: ByteArray) = Session.open(dek, loadEntries(dek))
+
+    private fun loadEntries(dek: ByteArray): List<Entry> {
+        if (!dataFile.exists()) return emptyList()
+        val o = JSONObject(dataFile.readText())
+        val plain = Crypto.open(dek, Crypto.unb64(o.getString("iv")), Crypto.unb64(o.getString("ct")), "data")
+        return parseEntries(String(plain, Charsets.UTF_8))
+    }
+
+    private fun parseEntries(json: String): List<Entry> {
+        val arr = JSONObject(json).getJSONArray("entries")
+        return (0 until arr.length()).map { Entry.fromJson(arr.getJSONObject(it)) }
+    }
+
+    private fun entriesJson(list: List<Entry>): ByteArray =
+        JSONObject().put("entries", JSONArray(list.map { it.toJson() })).toString().toByteArray(Charsets.UTF_8)
+
+    fun save() {
+        val dek = Session.key ?: return
+        val s = Crypto.seal(dek, entriesJson(Session.entries.toList()), "data")
+        writeAtomic(dataFile, JSONObject().put("v", 1).put("iv", Crypto.b64(s.iv)).put("ct", Crypto.b64(s.ct)).toString())
+    }
+
+    fun changePassword(old: CharArray, new: CharArray): Boolean {
+        val dek = unwrapWithPassword(old) ?: return false
+        val m = readMeta()
+        val salt = Crypto.random(16)
+        val kek = Crypto.deriveKey(new, salt, Crypto.KDF_ITERATIONS)
+        val w = Crypto.seal(kek, dek, "dek"); kek.fill(0); dek.fill(0)
+        m.put("iter", Crypto.KDF_ITERATIONS).put("salt", Crypto.b64(salt))
+            .put("wIv", Crypto.b64(w.iv)).put("wCt", Crypto.b64(w.ct))
+        writeAtomic(metaFile, m.toString())
+        return true
+    }
+
+    // ---- biometric wrap of the vault key ----
+    fun hasBio(): Boolean = exists() && readMeta().has("bIv")
+    fun bioIv(): ByteArray = Crypto.unb64(readMeta().getString("bIv"))
+    fun bioCt(): ByteArray = Crypto.unb64(readMeta().getString("bCt"))
+    fun setBio(iv: ByteArray, ct: ByteArray) =
+        writeAtomic(metaFile, readMeta().put("bIv", Crypto.b64(iv)).put("bCt", Crypto.b64(ct)).toString())
+    fun clearBio() {
+        if (exists()) { val m = readMeta(); m.remove("bIv"); m.remove("bCt"); writeAtomic(metaFile, m.toString()) }
+        Bio.deleteKey()
+    }
+
+    fun wipe() {
+        Bio.deleteKey()
+        metaFile.delete(); dataFile.delete()
+        Session.lock()
+    }
+
+    // ---- encrypted backup file (portable: needs only the master password) ----
+    fun exportBackup(password: CharArray): ByteArray {
+        val salt = Crypto.random(16)
+        val kek = Crypto.deriveKey(password, salt, Crypto.KDF_ITERATIONS)
+        val s = Crypto.seal(kek, entriesJson(Session.entries.toList()), "backup"); kek.fill(0)
+        return JSONObject().put("format", "ilan-vault-backup").put("v", 1).put("kdf", "pbkdf2-sha256")
+            .put("iter", Crypto.KDF_ITERATIONS).put("salt", Crypto.b64(salt))
+            .put("iv", Crypto.b64(s.iv)).put("ct", Crypto.b64(s.ct)).put("count", Session.entries.size)
+            .put("created", System.currentTimeMillis())
+            .toString().toByteArray(Charsets.UTF_8)
+    }
+
+    /** Throws IllegalArgumentException with a Hebrew message on wrong password / bad file. */
+    fun readBackup(bytes: ByteArray, password: CharArray): List<Entry> {
+        val o = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { null }
+        if (o == null || o.optString("format") != "ilan-vault-backup") throw IllegalArgumentException("זה לא קובץ גיבוי של הכספת")
+        val kek = Crypto.deriveKey(password, Crypto.unb64(o.getString("salt")), o.getInt("iter"))
+        val plain = try {
+            Crypto.open(kek, Crypto.unb64(o.getString("iv")), Crypto.unb64(o.getString("ct")), "backup")
+        } catch (_: Exception) { throw IllegalArgumentException("סיסמה שגויה לקובץ הגיבוי") } finally { kek.fill(0) }
+        return parseEntries(String(plain, Charsets.UTF_8))
+    }
+}
+
+/** Android Keystore key that requires a strong biometric for every use. */
+object Bio {
+    private const val ALIAS = "vault_bio_key"
+
+    fun available(ctx: Context): Boolean =
+        BiometricManager.from(ctx).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+
+    private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun getOrCreateKey(): SecretKey {
+        (keyStore().getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val b = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+        if (Build.VERSION.SDK_INT >= 30) b.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+        val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        g.init(b.build())
+        return g.generateKey()
+    }
+
+    fun deleteKey() {
+        try { keyStore().deleteEntry(ALIAS) } catch (_: Exception) {}
+    }
+
+    fun encryptCipher(): Cipher {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        try {
+            c.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        } catch (e: Exception) {
+            // key invalidated (new fingerprint enrolled) – make a fresh one
+            deleteKey(); c.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        }
+        return c
+    }
+
+    /** Null if the key was invalidated (a new fingerprint was added) – then the master password is needed. */
+    fun decryptCipher(iv: ByteArray): Cipher? = try {
+        val key = keyStore().getKey(ALIAS, null) as? SecretKey ?: return null
+        Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv)) }
+    } catch (_: Exception) { null }
+
+    fun prompt(
+        activity: FragmentActivity, cipher: Cipher, title: String,
+        onOk: (Cipher) -> Unit, onFail: (String?) -> Unit,
+    ) {
+        val p = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    val c = result.cryptoObject?.cipher
+                    if (c != null) onOk(c) else onFail("האימות נכשל")
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    val cancelled = errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == BiometricPrompt.ERROR_USER_CANCELED || errorCode == BiometricPrompt.ERROR_CANCELED
+                    onFail(if (cancelled) null else errString.toString())
+                }
+            })
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle("הכספת שלי")
+            .setNegativeButtonText("סיסמה ראשית")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+        p.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
+}
