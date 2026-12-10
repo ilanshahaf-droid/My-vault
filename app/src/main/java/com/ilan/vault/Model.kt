@@ -135,6 +135,9 @@ object Prefs {
     var lastBackup: Long
         get() = sp.getLong("lastBackup", 0)
         set(v) = sp.edit().putLong("lastBackup", v).apply()
+    var recoveryEmail: String
+        get() = sp.getString("recEmail", "") ?: ""
+        set(v) = sp.edit().putString("recEmail", v).apply()
     var failCount: Int
         get() = sp.getInt("fails", 0)
         set(v) = sp.edit().putInt("fails", v).apply()

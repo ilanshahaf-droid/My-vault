@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -234,7 +235,7 @@ fun UnlockScreen(act: FragmentActivity, onUnlocked: () -> Unit = {}, subtitle: S
             confirmButton = { TextButton(onClick = { forgot = false }) { Text("הבנתי") } },
         ) else PasswordPrompt(
             title = "פתיחה עם קוד שחזור",
-            text = "הקלד את קוד השחזור שרשמת. אפשר בלי מקפים, ואותיות קטנות זה בסדר.",
+            text = "הקלד את קוד השחזור שרשמת. אם שלחת אותו לעצמך – חפש במייל \"קוד שחזור לכספת\". אפשר בלי מקפים, ואותיות קטנות זה בסדר.",
             confirmLabel = "פתח",
             onDismiss = { forgot = false },
             check = { code ->
@@ -266,8 +267,28 @@ fun RecoveryDialog(replacing: Boolean, onDismiss: () -> Unit, dismissLabel: Stri
     val scope = rememberCoroutineScope()
     val code = remember { Vault.newRecoveryCode() }
     val groups = code.split("-")
+    val ctx = LocalContext.current
     var wrote by remember { mutableStateOf(false) }
     var check by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf(Prefs.recoveryEmail) }
+    var mailErr by remember { mutableStateOf<String?>(null) }
+    fun sendMail() {
+        Prefs.recoveryEmail = email.trim()
+        // store the code right away, so the one in the mail always works even if this window is closed
+        Vault.setRecovery(code)
+        val date = fmtDate(System.currentTimeMillis())
+        val body = "קוד השחזור של \"הכספת שלי\" (נוצר ב-$date):\n\n$code\n\n" +
+            "אם שכחת את הסיסמה הראשית: במסך הנעילה לוחצים \"שכחתי את הסיסמה הראשית\" ומקלידים את הקוד. " +
+            "הקוד פותח גם קבצי גיבוי של הכספת.\n\n" +
+            "⚠️ מי שמחזיק בקוד הזה יכול לפתוח את הכספת. אל תעביר את המייל הזה לאף אחד."
+        val i = android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:")).apply {
+            if (email.isNotBlank()) putExtra(android.content.Intent.EXTRA_EMAIL, arrayOf(email.trim()))
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "קוד שחזור לכספת – הכספת שלי ($date)")
+            putExtra(android.content.Intent.EXTRA_TEXT, body)
+        }
+        try { Session.keepAlive = true; ctx.startActivity(i); mailErr = null }
+        catch (_: Exception) { Session.keepAlive = false; mailErr = "לא נמצאה אפליקציית מייל בטלפון" }
+    }
     var busy by remember { mutableStateOf(false) }
     val ok = wrote && Vault.normalizeCode(check) == Vault.normalizeCode(groups.last())
     AlertDialog(
@@ -289,9 +310,22 @@ fun RecoveryDialog(replacing: Boolean, onDismiss: () -> Unit, dismissLabel: Stri
                 Text("• מי שמחזיק בקוד יכול לפתוח את הכספת – אל תצלם ואל תשמור אותו בטלפון.\n• הקוד מוצג רק עכשיו.",
                     color = C.warn, fontSize = 13.sp)
                 if (replacing) Text("• הקוד הקודם יפסיק לפתוח את הכספת (גיבויים ישנים עדיין ייפתחו איתו).", color = C.warn, fontSize = 13.sp)
+                VSpace(12)
+                Text("שמירה נוספת במייל (מומלץ בנוסף לנייר)", color = C.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                androidx.compose.material3.OutlinedTextField(
+                    email, { email = it }, singleLine = true, label = { Text("המייל שלך") },
+                    textStyle = LtrStyle.copy(color = C.text),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email),
+                    colors = fieldColors(), modifier = Modifier.fillMaxWidth(),
+                )
+                VSpace(6)
+                OutlinedButton(onClick = { sendMail() }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = C.accent)) { Text("✉️ שלח לעצמי במייל") }
+                Text("ייפתח Gmail עם הודעה מוכנה – רק ללחוץ שליחה. ודא שלחשבון המייל יש אימות דו-שלבי.", color = C.muted, fontSize = 12.sp)
+                if (mailErr != null) Text(mailErr!!, color = C.danger, fontSize = 12.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(wrote, { wrote = it })
-                    Text("רשמתי את הקוד על נייר", color = C.text, fontSize = 14.sp)
+                    Text("שמרתי את הקוד (על נייר או במייל)", color = C.text, fontSize = 14.sp)
                 }
                 if (wrote) {
                     androidx.compose.material3.OutlinedTextField(
