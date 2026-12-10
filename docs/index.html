@@ -270,30 +270,27 @@ setInterval(() => { if (S.dek && Date.now() - S.lastAct > LOCK_MS && !S.dirty) {
 // ---------------------------------------------------------------- screens
 const LOGO = `<div class="logo"><svg width="40" height="40" viewBox="0 0 108 108"><path fill="#2BB3A3" fill-rule="evenodd" d="M54,20 L80,30 L80,52 C80,70 68,83 54,89 C40,83 28,70 28,52 L28,30 Z M54,42 C49.6,42 46,45.6 46,50 C46,53 47.6,55.5 50,56.9 L48.3,68 L59.7,68 L58,56.9 C60.4,55.5 62,53 62,50 C62,45.6 58.4,42 54,42 Z"/></svg></div>`;
 
+const SITE = location.origin + location.pathname;
 function renderLogin(msg = "") {
   let sent = false;
-  root.innerHTML = `<div class="center"><div class="box">${LOGO}<h1>הכספת שלי</h1><p class="muted">התחברות לחשבון הסנכרון. נשלח אליך קוד במייל.</p>
+  root.innerHTML = `<div class="center"><div class="box">${LOGO}<h1>הכספת שלי</h1><p class="muted">התחברות לחשבון הסנכרון. נשלח אליך קישור כניסה במייל.</p>
     <div id="step"></div><div class="err" id="err">${esc(msg)}</div>
     <p class="muted" style="font-size:12px;margin-top:18px">הכל מפוענח רק בדפדפן הזה. השרת רואה רק מידע מוצפן.</p></div></div>`;
   const step = document.getElementById("step"), err = document.getElementById("err");
   const draw = () => {
     step.innerHTML = !sent
-      ? `<input id="em" class="ltr" type="email" placeholder="מייל" value="${esc(S.email)}" autocomplete="email"><button id="go">שלח קוד</button>`
-      : `<p class="muted">שלחנו קוד ל-<span class="ltr">${esc(S.email)}</span> (בדוק גם בספאם)</p><input id="cd" class="ltr mono" inputmode="numeric" placeholder="קוד מהמייל" style="font-size:22px;text-align:center" autocomplete="one-time-code"><button id="go">התחבר</button><button class="link" id="back">שינוי מייל / שליחה מחדש</button>`;
-    const go = document.getElementById("go"), inp = step.querySelector("input");
+      ? `<input id="em" class="ltr" type="email" placeholder="מייל" value="${esc(S.email)}" autocomplete="email"><button id="go">שלח קישור כניסה</button>`
+      : `<p>📧 שלחנו מייל ל-<span class="ltr">${esc(S.email)}</span><br><span class="muted">(נושא: "Your sign-in link", בדוק גם בספאם)</span></p><p class="muted">פתח אותו <b>במחשב הזה</b> ולחץ על <b>Sign in</b> – האתר ייפתח מחובר.</p><button class="link" id="back">שינוי מייל / שליחה מחדש</button>`;
+    if (sent) { document.getElementById("back").onclick = () => { sent = false; draw(); }; return; }
+    const go = document.getElementById("go"), inp = document.getElementById("em");
     inp.focus(); inp.onkeydown = (e) => { if (e.key === "Enter") go.click(); };
-    if (sent) document.getElementById("back").onclick = () => { sent = false; draw(); };
     go.onclick = async () => {
       go.disabled = true; err.textContent = "";
       try {
-        if (!sent) {
-          S.email = inp.value.trim(); if (!S.email.includes("@")) throw new Error("כתובת מייל לא תקינה");
-          localStorage.setItem("mv_email", S.email);
-          await api("POST", "/auth/v1/otp", { email: S.email, create_user: false });
-          sent = true; draw(); return;
-        }
-        const j = await api("POST", "/auth/v1/verify", { type: "email", email: S.email, token: inp.value.replace(/\D/g, "") });
-        storeSession(j); await loadRemote();
+        S.email = inp.value.trim(); if (!S.email.includes("@")) throw new Error("כתובת מייל לא תקינה");
+        localStorage.setItem("mv_email", S.email);
+        await api("POST", "/auth/v1/otp?redirect_to=" + encodeURIComponent(SITE), { email: S.email, create_user: false });
+        sent = true; draw(); return;
       } catch (e) {
         err.textContent = /signups not allowed|not found/i.test(e.message) ? "אין חשבון עם המייל הזה. הפעל קודם סנכרון באפליקציה בטלפון." : e.message;
       }
@@ -301,6 +298,20 @@ function renderLogin(msg = "") {
     };
   };
   draw();
+}
+
+/** Coming back from the email link: #access_token=…&refresh_token=… */
+function takeLinkLogin() {
+  const h = new URLSearchParams(location.hash.slice(1) || location.search.slice(1));
+  if (!h.get("access_token") && !h.get("error_description")) return null;
+  history.replaceState(null, "", SITE);
+  if (h.get("error_description")) return /expired|invalid/i.test(h.get("error_description")) ? "הקישור כבר שומש או שפג תוקפו – שלח קישור חדש" : h.get("error_description");
+  try {
+    const claims = JSON.parse(atob(h.get("access_token").split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    storeSession({ access_token: h.get("access_token"), refresh_token: h.get("refresh_token"), expires_in: +h.get("expires_in") || 3600, user: { id: claims.sub } });
+    if (claims.email) { S.email = claims.email; localStorage.setItem("mv_email", S.email); }
+    return "";
+  } catch { return "הקישור לא תקין"; }
 }
 
 async function loadRemote() {
@@ -485,7 +496,10 @@ function editDialog(e) {
 
 // ---------------------------------------------------------------- start
 if (!crypto.subtle) root.innerHTML = `<div class="center"><div class="box"><h1>הדפדפן לא נתמך</h1><p class="muted">יש לפתוח את האתר בכתובת https.</p></div></div>`;
-else if (S.refresh) loadRemote(); else renderLogin();
+else {
+  const r = takeLinkLogin();
+  if (r) renderLogin(r); else if (S.refresh) loadRemote(); else renderLogin();
+}
 addEventListener("beforeunload", (ev) => { if (S.dirty) { ev.preventDefault(); ev.returnValue = ""; } });
 </script>
 </body>

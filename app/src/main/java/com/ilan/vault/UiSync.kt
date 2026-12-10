@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,30 +36,34 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Email → 6-digit code sign-in for the sync account. */
+/** Email → sign-in link that reopens the app (the free Supabase mail can't carry a code). */
 @Composable
 fun SyncLoginDialog(onDismiss: () -> Unit, onLoggedIn: () -> Unit) {
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf(Prefs.syncEmail.ifBlank { Prefs.recoveryEmail }) }
-    var code by remember { mutableStateOf("") }
+    var pasted by remember { mutableStateOf("") }
     var sent by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
+    val startTick = remember { Sync.loginTick }
+
+    // the link opened the app and signed us in
+    LaunchedEffect(Sync.loginTick) { if (Sync.loginTick != startTick && Sync.enabled) onLoggedIn() }
 
     fun send() {
         if (!email.contains("@")) { err = "כתובת מייל לא תקינה"; return }
         busy = true; err = null
         scope.launch {
-            val e = withContext(Dispatchers.IO) { Sync.requestCode(email) }
+            val e = withContext(Dispatchers.IO) { Sync.requestLink(email) }
             busy = false
-            if (e == null) sent = true else err = e
+            if (e == null) { sent = true; Session.keepAlive = true } else err = e
         }
     }
 
-    fun verify() {
+    fun usePasted() {
         busy = true; err = null
         scope.launch {
-            val e = withContext(Dispatchers.IO) { Sync.verifyCode(email, code) }
+            val e = withContext(Dispatchers.IO) { Sync.loginWithPastedLink(pasted) }
             busy = false
             if (e == null) onLoggedIn() else err = e
         }
@@ -71,26 +76,28 @@ fun SyncLoginDialog(onDismiss: () -> Unit, onLoggedIn: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!sent) {
-                    Text("נשלח לך קוד חד-פעמי במייל. זו רק הכניסה לחשבון – הכספת עצמה נשארת נעולה בסיסמה הראשית.",
+                    Text("נשלח לך במייל קישור כניסה. זו רק הכניסה לחשבון – הכספת עצמה נשארת נעולה בסיסמה הראשית.",
                         color = C.muted, fontSize = 14.sp)
                     OutlinedTextField(email, { email = it; err = null }, singleLine = true, label = { Text("מייל") },
                         textStyle = LtrStyle.copy(color = C.text), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         colors = fieldColors(), modifier = Modifier.fillMaxWidth())
                 } else {
-                    Text("שלחנו קוד ל-$email. הקלד אותו כאן (בדוק גם בספאם).", color = C.muted, fontSize = 14.sp)
-                    OutlinedTextField(code, { code = it.filter { c -> c.isDigit() }.take(8); err = null }, singleLine = true,
-                        label = { Text("קוד מהמייל") }, textStyle = MonoStyle.copy(color = C.text, fontSize = 22.sp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = fieldColors(), modifier = Modifier.fillMaxWidth())
-                    TextButton(onClick = { sent = false; code = "" }) { Text("שינוי מייל / שליחה מחדש") }
+                    Text("📧 שלחנו מייל ל-$email (נושא: \"Your sign-in link\").", color = C.text, fontSize = 14.sp)
+                    Text("פתח אותו בטלפון הזה ולחץ על Sign in – הכספת תיפתח ותתחבר לבד. אם שואלים באיזו אפליקציה לפתוח, בחר \"הכספת שלי\".",
+                        color = C.muted, fontSize = 14.sp)
+                    VSpace(4)
+                    Text("פתחת את המייל במחשב? לחיצה ארוכה על Sign in ← העתקת הקישור, ושלח אותו לעצמך לטלפון והדבק כאן:", color = C.muted, fontSize = 12.sp)
+                    OutlinedTextField(pasted, { pasted = it; err = null }, singleLine = true, label = { Text("קישור מהמייל") },
+                        textStyle = LtrStyle.copy(color = C.text, fontSize = 12.sp), colors = fieldColors(), modifier = Modifier.fillMaxWidth())
+                    TextButton(onClick = { sent = false; pasted = "" }) { Text("שינוי מייל / שליחה מחדש") }
                 }
                 if (err != null) Text(err!!, color = C.danger, fontSize = 13.sp)
                 if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             }
         },
         confirmButton = {
-            if (!sent) TextButton(onClick = { send() }, enabled = !busy && email.isNotBlank()) { Text("שלח קוד") }
-            else TextButton(onClick = { verify() }, enabled = !busy && code.length >= 6) { Text("התחבר") }
+            if (!sent) TextButton(onClick = { send() }, enabled = !busy && email.isNotBlank()) { Text("שלח קישור") }
+            else TextButton(onClick = { usePasted() }, enabled = !busy && pasted.contains("http")) { Text("התחבר עם הקישור") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
     )
@@ -103,6 +110,7 @@ fun SyncSection() {
     var login by remember { mutableStateOf(false) }
     var confirmOff by remember { mutableStateOf(false) }
     var on by remember { mutableStateOf(Sync.enabled) }
+    LaunchedEffect(Sync.loginTick) { on = Sync.enabled }
 
     CardBox {
         if (!on) {

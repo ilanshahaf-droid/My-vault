@@ -29,6 +29,14 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIntent(i: Intent?) {
+        val data = i?.data
+        if (data != null && data.scheme == "myvault") {
+            val err = Sync.completeFromRedirect(data.toString())
+            android.widget.Toast.makeText(this, err ?: "התחברת לסנכרון ✓", android.widget.Toast.LENGTH_LONG).show()
+            i.data = null
+            if (err == null) Sync.schedule()
+            return
+        }
         if (i == null || !i.getBooleanExtra(EXTRA_SAVE, false)) return
         prefill = Entry(
             title = i.getStringExtra(EXTRA_TITLE) ?: "",

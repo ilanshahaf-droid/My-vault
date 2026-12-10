@@ -25,6 +25,10 @@ import java.net.URL
 object Sync {
     private const val BASE = "https://pznpibrlcbjpcoxagxns.supabase.co"
     private const val KEY = "sb_publishable_PdsDUQ0Sy5if_s3p5EKbJA_E_HDfTwN"
+    const val REDIRECT = "myvault://auth"
+
+    /** Bumped when a sign-in link brought us back into the app. */
+    var loginTick by mutableStateOf(0)
 
     var busy by mutableStateOf(false)
         private set
@@ -68,16 +72,41 @@ object Sync {
     }
 
     // ------------------------------------------------------------ login
-    /** Returns an error message or null. Network – call off the main thread. */
-    fun requestCode(email: String): String? = try {
-        val r = http("POST", "/auth/v1/otp", JSONObject().put("email", email.trim()).put("create_user", true).toString(), null)
-        if (r.code in 200..299) null else errMsg(r)
+    /** Emails a sign-in link that opens this app. Returns an error message or null. Network – call off the main thread. */
+    fun requestLink(email: String): String? = try {
+        val r = http("POST", "/auth/v1/otp?redirect_to=" + java.net.URLEncoder.encode(REDIRECT, "UTF-8"),
+            JSONObject().put("email", email.trim()).put("create_user", true).toString(), null)
+        if (r.code in 200..299) { Prefs.syncEmail = email.trim(); null } else errMsg(r)
     } catch (_: Exception) { "אין חיבור לאינטרנט" }
 
-    fun verifyCode(email: String, code: String): String? = try {
-        val r = http("POST", "/auth/v1/verify",
-            JSONObject().put("type", "email").put("email", email.trim()).put("token", code.trim()).toString(), null)
-        if (r.code in 200..299) { storeSession(JSONObject(r.body)); Prefs.syncEmail = email.trim(); null } else errMsg(r)
+    /** Handles myvault://auth#access_token=…&refresh_token=… (or an error). Returns an error message or null. */
+    fun completeFromRedirect(url: String): String? {
+        val part = url.substringAfter('#', "").ifEmpty { url.substringAfter('?', "") }
+        val p = part.split('&').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") } }.toMap()
+        p["error_description"]?.let { return if (it.contains("expired", true) || it.contains("invalid", true)) "הקישור כבר שומש או שפג תוקפו – שלח קישור חדש" else it }
+        val access = p["access_token"] ?: return "הקישור לא תקין"
+        val refresh = p["refresh_token"] ?: return "הקישור לא תקין"
+        val claims = try {
+            JSONObject(String(android.util.Base64.decode(access.split('.')[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)))
+        } catch (_: Exception) { return "הקישור לא תקין" }
+        storeSession(JSONObject().put("access_token", access).put("refresh_token", refresh)
+            .put("expires_in", p["expires_in"]?.toLongOrNull() ?: 3600).put("user", JSONObject().put("id", claims.optString("sub"))))
+        claims.optString("email").takeIf { it.isNotBlank() }?.let { Prefs.syncEmail = it }
+        loginTick++
+        return null
+    }
+
+    /** The link was opened on another device: paste it here and we follow it ourselves. */
+    fun loginWithPastedLink(link: String): String? = try {
+        val u = link.trim().let { t -> Regex("https://\\S+").find(t)?.value ?: t }
+        if (!u.startsWith(BASE)) "זה לא קישור הכניסה מהמייל"
+        else {
+            val c = URL(u).openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false; c.connectTimeout = 15000; c.readTimeout = 20000
+            val loc = try { c.responseCode; c.getHeaderField("Location") } finally { c.disconnect() }
+            if (loc != null && loc.startsWith(REDIRECT)) completeFromRedirect(loc)
+            else "הקישור כבר שומש או שפג תוקפו – שלח קישור חדש"
+        }
     } catch (_: Exception) { "אין חיבור לאינטרנט" }
 
     private fun storeSession(o: JSONObject) {
