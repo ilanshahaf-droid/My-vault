@@ -210,17 +210,17 @@ fun SettingsTab(act: MainActivity, onImport: (String) -> Unit, onWiped: () -> Un
     fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
 
     // backup export
-    var backupPw by remember { mutableStateOf<CharArray?>(null) }
+    var backupReady by remember { mutableStateOf(false) }
     val createDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val pw = backupPw; backupPw = null
-        if (uri == null || pw == null) return@rememberLauncherForActivityResult
+        val ready = backupReady; backupReady = false
+        if (uri == null || !ready) return@rememberLauncherForActivityResult
         scope.launch {
             val ok = withContext(Dispatchers.Default) {
                 try {
-                    val bytes = Vault.exportBackup(pw)
+                    val bytes = Vault.exportBackup()
                     ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
                     true
-                } catch (_: Exception) { false } finally { pw.fill(' ') }
+                } catch (_: Exception) { false }
             }
             if (ok) { Prefs.lastBackup = System.currentTimeMillis(); refresh++; toast("הגיבוי נשמר ✓") } else toast("שמירת הגיבוי נכשלה")
         }
@@ -246,6 +246,16 @@ fun SettingsTab(act: MainActivity, onImport: (String) -> Unit, onWiped: () -> Un
             }
             HorizontalDivider(color = C.line)
             SettingLink("שינוי הסיסמה הראשית") { dialog = "changePw" }
+            HorizontalDivider(color = C.line)
+            Row(Modifier.fillMaxWidth().clickable { dialog = "recovery" }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("קוד שחזור", color = C.text)
+                    val rc = remember(refresh) { if (Vault.hasRecovery()) Vault.recoveryCreated() else -1L }
+                    Text(if (rc >= 0) "פעיל · נוצר ${if (rc > 0) fmtDate(rc) else ""}" else "לא הוגדר – אם תשכח את הסיסמה הראשית, הכול יאבד",
+                        color = if (rc >= 0) C.good else C.warn, fontSize = 12.sp)
+                }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = C.muted)
+            }
         }
 
         SectionTitle("מילוי אוטומטי")
@@ -289,7 +299,7 @@ fun SettingsTab(act: MainActivity, onImport: (String) -> Unit, onWiped: () -> Un
             SettingLink("מחיקת כל הכספת", C.danger) { dialog = "wipe" }
         }
         VSpace(16)
-        Text("הכספת שלי 1.0 · ללא הרשאת אינטרנט · AES-256-GCM · PBKDF2-SHA256 ‏600,000 סבבים",
+        Text("הכספת שלי 1.1 · ללא הרשאת אינטרנט · AES-256-GCM · PBKDF2-SHA256 ‏600,000 סבבים",
             color = C.muted, fontSize = 11.sp, modifier = Modifier.fillMaxWidth())
         VSpace(30)
     }
@@ -297,15 +307,18 @@ fun SettingsTab(act: MainActivity, onImport: (String) -> Unit, onWiped: () -> Un
     when (dialog) {
         "changePw" -> ChangePwDialog(onDismiss = { dialog = null }) { toast("הסיסמה הראשית הוחלפה"); dialog = null }
         "backup" -> PasswordPrompt(
-            title = "יצירת גיבוי", text = "הקלד את הסיסמה הראשית. היא תהיה הסיסמה של קובץ הגיבוי.",
+            title = "יצירת גיבוי", text = "הקלד את הסיסמה הראשית. הגיבוי ייפתח איתה או עם קוד השחזור.",
             onDismiss = { dialog = null },
             check = { pw -> if (Vault.unwrapWithPassword(pw.toCharArray())?.also { it.fill(0) } != null) null else "סיסמה שגויה" },
         ) { pw ->
             dialog = null
-            backupPw = pw.toCharArray()
+            backupReady = true
             Session.keepAlive = true
             val d = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
             createDoc.launch("my-vault-backup-$d.vault")
+        }
+        "recovery" -> RecoveryDialog(replacing = Vault.hasRecovery(), onDismiss = { dialog = null }) {
+            dialog = null; refresh++; toast("קוד השחזור נשמר")
         }
         "wipe" -> WipeDialog(onDismiss = { dialog = null }) { Vault.wipe(); dialog = null; onWiped() }
     }
@@ -500,7 +513,7 @@ fun ImportScreen(act: MainActivity, startKind: String, onBack: () -> Unit) {
                     )
                     else -> listOf(
                         "בוחרים קובץ ‎.vault שיצרת בעבר מהכספת",
-                        "מקלידים את הסיסמה הראשית שהייתה בזמן הגיבוי",
+                        "מקלידים את הסיסמה הראשית שהייתה בזמן הגיבוי – או את קוד השחזור",
                         "רשומות שכבר קיימות לא ייכפלו",
                     )
                 }
@@ -571,8 +584,8 @@ fun ImportScreen(act: MainActivity, startKind: String, onBack: () -> Unit) {
     }
 
     if (askPw) PasswordPrompt(
-        title = if (kind == "samsung") "סיסמת קובץ Samsung Pass" else "סיסמת הגיבוי",
-        text = if (kind == "samsung") "הסיסמה שבחרת כשייצאת מ-Samsung Pass" else "הסיסמה הראשית שהייתה בזמן יצירת הגיבוי",
+        title = if (kind == "samsung") "סיסמת קובץ Samsung Pass" else "פתיחת הגיבוי",
+        text = if (kind == "samsung") "הסיסמה שבחרת כשייצאת מ-Samsung Pass" else "הסיסמה הראשית שהייתה בזמן יצירת הגיבוי, או קוד השחזור",
         onDismiss = { askPw = false },
         check = { pw ->
             try {

@@ -49,11 +49,47 @@ object Vault {
     }
 
     /** Returns the vault key, or null if the password is wrong. Slow (key stretching) – call off the UI thread. */
-    fun unwrapWithPassword(password: CharArray): ByteArray? {
-        val m = readMeta()
+    fun unwrapWithPassword(password: CharArray): ByteArray? = unwrapPw(readMeta(), password)
+
+    private fun unwrapPw(m: JSONObject, password: CharArray): ByteArray? {
         val kek = Crypto.deriveKey(password, Crypto.unb64(m.getString("salt")), m.getInt("iter"))
         return try {
             Crypto.open(kek, Crypto.unb64(m.getString("wIv")), Crypto.unb64(m.getString("wCt")), "dek")
+        } catch (_: Exception) { null } finally { kek.fill(0) }
+    }
+
+    // ---- recovery code: a second, independent way to unwrap the vault key ----
+    private const val RECOVERY_ITER = 100_000 // the code itself has ~150 bits of randomness
+    private const val CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ" // Crockford Base32, no I/L/O/U
+
+    fun newRecoveryCode(): String {
+        val b = Crypto.random(30)
+        val raw = b.joinToString("") { CODE_ALPHABET[(it.toInt() and 0xff) % 32].toString() }
+        return raw.chunked(5).joinToString("-")
+    }
+
+    fun normalizeCode(s: String): String = s.uppercase().filter { it.isLetterOrDigit() }
+        .replace('O', '0').replace('I', '1').replace('L', '1')
+
+    fun hasRecovery(): Boolean = exists() && readMeta().has("rCt")
+    fun recoveryCreated(): Long = if (exists()) readMeta().optLong("rCreated", 0) else 0
+
+    fun setRecovery(code: String) {
+        val dek = Session.key ?: return
+        val salt = Crypto.random(16)
+        val kek = Crypto.deriveKey(normalizeCode(code).toCharArray(), salt, RECOVERY_ITER)
+        val w = Crypto.seal(kek, dek, "dek"); kek.fill(0)
+        writeAtomic(metaFile, readMeta().put("rSalt", Crypto.b64(salt)).put("rIter", RECOVERY_ITER)
+            .put("rIv", Crypto.b64(w.iv)).put("rCt", Crypto.b64(w.ct)).put("rCreated", System.currentTimeMillis()).toString())
+    }
+
+    fun unwrapWithRecovery(code: String): ByteArray? = unwrapRec(readMeta(), code)
+
+    private fun unwrapRec(m: JSONObject, code: String): ByteArray? {
+        if (!m.has("rCt")) return null
+        val kek = Crypto.deriveKey(normalizeCode(code).toCharArray(), Crypto.unb64(m.getString("rSalt")), m.getInt("rIter"))
+        return try {
+            Crypto.open(kek, Crypto.unb64(m.getString("rIv")), Crypto.unb64(m.getString("rCt")), "dek")
         } catch (_: Exception) { null } finally { kek.fill(0) }
     }
 
@@ -82,14 +118,24 @@ object Vault {
 
     fun changePassword(old: CharArray, new: CharArray): Boolean {
         val dek = unwrapWithPassword(old) ?: return false
+        wrapWithPassword(dek, new); dek.fill(0)
+        return true
+    }
+
+    /** Used after unlocking with the recovery code: sets a new master password without the old one. */
+    fun setNewPassword(new: CharArray) {
+        val dek = Session.key ?: return
+        wrapWithPassword(dek, new)
+    }
+
+    private fun wrapWithPassword(dek: ByteArray, new: CharArray) {
         val m = readMeta()
         val salt = Crypto.random(16)
         val kek = Crypto.deriveKey(new, salt, Crypto.KDF_ITERATIONS)
-        val w = Crypto.seal(kek, dek, "dek"); kek.fill(0); dek.fill(0)
+        val w = Crypto.seal(kek, dek, "dek"); kek.fill(0)
         m.put("iter", Crypto.KDF_ITERATIONS).put("salt", Crypto.b64(salt))
             .put("wIv", Crypto.b64(w.iv)).put("wCt", Crypto.b64(w.ct))
         writeAtomic(metaFile, m.toString())
-        return true
     }
 
     // ---- biometric wrap of the vault key ----
@@ -109,27 +155,35 @@ object Vault {
         Session.lock()
     }
 
-    // ---- encrypted backup file (portable: needs only the master password) ----
-    fun exportBackup(password: CharArray): ByteArray {
-        val salt = Crypto.random(16)
-        val kek = Crypto.deriveKey(password, salt, Crypto.KDF_ITERATIONS)
-        val s = Crypto.seal(kek, entriesJson(Session.entries.toList()), "backup"); kek.fill(0)
-        return JSONObject().put("format", "ilan-vault-backup").put("v", 1).put("kdf", "pbkdf2-sha256")
-            .put("iter", Crypto.KDF_ITERATIONS).put("salt", Crypto.b64(salt))
+    // ---- encrypted backup file (portable: opens with the master password OR the recovery code) ----
+    fun exportBackup(): ByteArray {
+        val dek = Session.key ?: throw IllegalStateException("locked")
+        val m = readMeta()
+        m.remove("bIv"); m.remove("bCt")
+        val s = Crypto.seal(dek, entriesJson(Session.entries.toList()), "backup")
+        return m.put("format", "ilan-vault-backup").put("v", 2)
             .put("iv", Crypto.b64(s.iv)).put("ct", Crypto.b64(s.ct)).put("count", Session.entries.size)
             .put("created", System.currentTimeMillis())
             .toString().toByteArray(Charsets.UTF_8)
     }
 
-    /** Throws IllegalArgumentException with a Hebrew message on wrong password / bad file. */
-    fun readBackup(bytes: ByteArray, password: CharArray): List<Entry> {
+    /** [secret] = master password at backup time, or the recovery code. Throws with a Hebrew message. */
+    fun readBackup(bytes: ByteArray, secret: CharArray): List<Entry> {
         val o = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { null }
         if (o == null || o.optString("format") != "ilan-vault-backup") throw IllegalArgumentException("זה לא קובץ גיבוי של הכספת")
-        val kek = Crypto.deriveKey(password, Crypto.unb64(o.getString("salt")), o.getInt("iter"))
-        val plain = try {
-            Crypto.open(kek, Crypto.unb64(o.getString("iv")), Crypto.unb64(o.getString("ct")), "backup")
-        } catch (_: Exception) { throw IllegalArgumentException("סיסמה שגויה לקובץ הגיבוי") } finally { kek.fill(0) }
-        return parseEntries(String(plain, Charsets.UTF_8))
+        if (o.optInt("v", 1) == 1) {
+            val kek = Crypto.deriveKey(secret, Crypto.unb64(o.getString("salt")), o.getInt("iter"))
+            val plain = try {
+                Crypto.open(kek, Crypto.unb64(o.getString("iv")), Crypto.unb64(o.getString("ct")), "backup")
+            } catch (_: Exception) { throw IllegalArgumentException("סיסמה שגויה לקובץ הגיבוי") } finally { kek.fill(0) }
+            return parseEntries(String(plain, Charsets.UTF_8))
+        }
+        val dek = unwrapPw(o, secret) ?: unwrapRec(o, String(secret))
+            ?: throw IllegalArgumentException("הסיסמה או קוד השחזור לא מתאימים לקובץ הגיבוי")
+        try {
+            val plain = Crypto.open(dek, Crypto.unb64(o.getString("iv")), Crypto.unb64(o.getString("ct")), "backup")
+            return parseEntries(String(plain, Charsets.UTF_8))
+        } finally { dek.fill(0) }
     }
 }
 

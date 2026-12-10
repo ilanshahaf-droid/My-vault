@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,6 +64,8 @@ fun SetupScreen(act: FragmentActivity, onDone: () -> Unit) {
     var understood by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var askBio by remember { mutableStateOf(false) }
+    var askRecovery by remember { mutableStateOf(false) }
+    fun afterRecovery() { if (Bio.available(act)) askBio = true else onDone() }
     val score = PwTools.score(pw)
     val ok = pw.length >= 10 && score >= 2 && pw == pw2 && understood
 
@@ -86,7 +89,7 @@ fun SetupScreen(act: FragmentActivity, onDone: () -> Unit) {
             Text("💡 טיפ: משפט קצר שקל לך לזכור, למשל:", color = C.text, fontSize = 14.sp)
             Text("Kafe-Shahor-Ba-Boker-2026!", style = MonoStyle, color = C.accent, fontSize = 14.sp)
             VSpace(10)
-            Text("⚠️ אין שום דרך לשחזר את הסיסמה הראשית. היא לא נשמרת בשום מקום – גם לא אצלי. אם תשכח אותה, הנתונים אבודים (אלא אם יש לך את הסיסמה של קובץ גיבוי).",
+            Text("🔑 הסיסמה לא נשמרת בשום מקום. בשלב הבא תקבל קוד שחזור לרשום על נייר – הוא הדרך היחידה להיכנס אם תשכח אותה.",
                 color = C.warn, fontSize = 13.sp)
         }
         VSpace(8)
@@ -103,7 +106,7 @@ fun SetupScreen(act: FragmentActivity, onDone: () -> Unit) {
                 scope.launch {
                     withContext(Dispatchers.Default) { Vault.create(pw.toCharArray()) }
                     busy = false; pw = ""; pw2 = ""
-                    if (Bio.available(act)) askBio = true else onDone()
+                    askRecovery = true
                 }
             },
             enabled = ok && !busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp),
@@ -112,6 +115,11 @@ fun SetupScreen(act: FragmentActivity, onDone: () -> Unit) {
             else Text("יצירת הכספת", fontSize = 16.sp)
         }
     }
+
+    if (askRecovery) RecoveryDialog(
+        replacing = false, dismissLabel = "דלג (לא מומלץ)",
+        onDismiss = { askRecovery = false; afterRecovery() },
+    ) { askRecovery = false; afterRecovery() }
 
     if (askBio) AlertDialog(
         onDismissRequest = { askBio = false; onDone() },
@@ -186,6 +194,8 @@ fun UnlockScreen(act: FragmentActivity, onUnlocked: () -> Unit = {}, subtitle: S
     }
 
     LaunchedEffect(Unit) { if (hasBio) bio() }
+    var forgot by remember { mutableStateOf(false) }
+    val recDek = remember { arrayOfNulls<ByteArray>(1) }
 
     Column(
         Modifier.fillMaxSize().imePadding().padding(24.dp),
@@ -212,5 +222,132 @@ fun UnlockScreen(act: FragmentActivity, onUnlocked: () -> Unit = {}, subtitle: S
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = C.accent),
             ) { Icon(Icons.Default.Fingerprint, null); HSpace(8); Text("טביעת אצבע", fontSize = 16.sp) }
         }
+        VSpace(8)
+        TextButton(onClick = { forgot = true }) { Text("שכחתי את הסיסמה הראשית", color = C.muted) }
     }
+
+    if (forgot) {
+        if (!Vault.hasRecovery()) AlertDialog(
+            onDismissRequest = { forgot = false },
+            title = { Text("אין קוד שחזור") },
+            text = { Text("לא הוגדר קוד שחזור לכספת, ולכן אין דרך לפתוח אותה בלי הסיסמה הראשית. נסה לחשוב על וריאציות של הסיסמה, או שחזר מקובץ גיבוי אם יש לך את הסיסמה שלו.") },
+            confirmButton = { TextButton(onClick = { forgot = false }) { Text("הבנתי") } },
+        ) else PasswordPrompt(
+            title = "פתיחה עם קוד שחזור",
+            text = "הקלד את קוד השחזור שרשמת. אפשר בלי מקפים, ואותיות קטנות זה בסדר.",
+            confirmLabel = "פתח",
+            onDismiss = { forgot = false },
+            check = { code ->
+                val wait = Prefs.lockoutUntil - System.currentTimeMillis()
+                if (wait > 0) return@PasswordPrompt "יותר מדי ניסיונות. נסה שוב בעוד ${wait / 1000 + 1} שניות"
+                val dek = Vault.unwrapWithRecovery(code)
+                if (dek == null) {
+                    val f = Prefs.failCount + 1; Prefs.failCount = f
+                    if (f >= 5) Prefs.lockoutUntil = System.currentTimeMillis() + (30L shl (f - 5).coerceAtMost(5)).coerceAtMost(900) * 1000
+                    "קוד השחזור לא נכון"
+                } else { recDek[0] = dek; null }
+            },
+        ) {
+            val dek = recDek[0]; recDek[0] = null
+            forgot = false
+            if (dek != null) {
+                Vault.unlockWithKey(dek)
+                Prefs.failCount = 0
+                Session.mustSetPassword = true
+                onUnlocked()
+            }
+        }
+    }
+}
+
+/** Shows a fresh recovery code once, makes the user confirm they wrote it down, then stores it. */
+@Composable
+fun RecoveryDialog(replacing: Boolean, onDismiss: () -> Unit, dismissLabel: String = "ביטול", onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val code = remember { Vault.newRecoveryCode() }
+    val groups = code.split("-")
+    var wrote by remember { mutableStateOf(false) }
+    var check by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val ok = wrote && Vault.normalizeCode(check) == Vault.normalizeCode(groups.last())
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = false),
+        title = { Text(if (replacing) "קוד שחזור חדש" else "קוד השחזור שלך") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("רשום אותו על נייר ושמור במקום בטוח בבית. הוא פותח את הכספת אם תשכח את הסיסמה הראשית, וגם פותח קבצי גיבוי.",
+                    color = C.muted, fontSize = 14.sp)
+                VSpace(12)
+                androidx.compose.material3.Surface(color = C.bg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(groups.take(3).joinToString("-"), style = MonoStyle, color = C.accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(groups.drop(3).joinToString("-"), style = MonoStyle, color = C.accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                VSpace(10)
+                Text("• מי שמחזיק בקוד יכול לפתוח את הכספת – אל תצלם ואל תשמור אותו בטלפון.\n• הקוד מוצג רק עכשיו.",
+                    color = C.warn, fontSize = 13.sp)
+                if (replacing) Text("• הקוד הקודם יפסיק לפתוח את הכספת (גיבויים ישנים עדיין ייפתחו איתו).", color = C.warn, fontSize = 13.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(wrote, { wrote = it })
+                    Text("רשמתי את הקוד על נייר", color = C.text, fontSize = 14.sp)
+                }
+                if (wrote) {
+                    androidx.compose.material3.OutlinedTextField(
+                        check, { check = it.take(6) }, singleLine = true,
+                        label = { Text("להמחשה: הקלד את 5 התווים האחרונים") },
+                        textStyle = MonoStyle.copy(color = C.text), colors = fieldColors(), modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (busy) { VSpace(8); CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = ok && !busy, onClick = {
+                busy = true
+                scope.launch {
+                    withContext(Dispatchers.Default) { Vault.setRecovery(code) }
+                    busy = false; onDone()
+                }
+            }) { Text("שמור") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismissLabel) } },
+    )
+}
+
+/** After a recovery-code unlock: choose a new master password (cannot be skipped). */
+@Composable
+fun NewPasswordDialog() {
+    val scope = rememberCoroutineScope()
+    var p1 by remember { mutableStateOf("") }
+    var p2 by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val ok = p1.length >= 10 && PwTools.score(p1) >= 2 && p1 == p2
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = false),
+        title = { Text("בחר סיסמה ראשית חדשה") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("נכנסת עם קוד השחזור. קוד השחזור ממשיך לעבוד גם אחרי ההחלפה.", color = C.muted, fontSize = 14.sp)
+                VSpace(10)
+                PwField(p1, { p1 = it }, "סיסמה ראשית חדשה")
+                VSpace(6); StrengthBar(p1); VSpace(6)
+                PwField(p2, { p2 = it }, "שוב")
+                if (p2.isNotEmpty() && p1 != p2) Text("הסיסמאות לא זהות", color = C.danger, fontSize = 12.sp)
+                if (busy) { VSpace(8); CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = ok && !busy, onClick = {
+                busy = true
+                scope.launch {
+                    withContext(Dispatchers.Default) { Vault.setNewPassword(p1.toCharArray()) }
+                    busy = false
+                    Session.mustSetPassword = false
+                }
+            }) { Text("שמור") }
+        },
+    )
 }

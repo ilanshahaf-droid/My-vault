@@ -64,6 +64,9 @@ object Session {
         private set
     val entries = mutableStateListOf<Entry>()
 
+    /** True after unlocking with the recovery code – the user must pick a new master password. */
+    var mustSetPassword by mutableStateOf(false)
+
     /** Set while we open a system screen (file picker, camera) so leaving the app doesn't lock it. */
     @Volatile var keepAlive = false
 
@@ -80,6 +83,7 @@ object Session {
         key = null
         entries.clear()
         unlocked = false
+        mustSetPassword = false
     }
 
     fun upsert(e: Entry) {

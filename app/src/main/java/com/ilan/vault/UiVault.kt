@@ -101,6 +101,7 @@ fun MainScreen(act: MainActivity, onWiped: () -> Unit) {
         act.prefill?.let { route = Route.Edit(null, it); act.prefill = null }
     }
     BackHandler(enabled = route != Route.Tabs) { route = Route.Tabs }
+    if (Session.mustSetPassword) NewPasswordDialog()
 
     when (val r = route) {
         is Route.Detail -> DetailScreen(r.id, onBack = { route = Route.Tabs }, onEdit = { route = Route.Edit(r.id) })
@@ -201,7 +202,16 @@ fun VaultList(onOpen: (String) -> Unit, onImport: () -> Unit, onBackup: () -> Un
                     leadingIcon = { Icon(Icons.Default.Star, null, Modifier.size(16.dp)) })
             }
             val since = System.currentTimeMillis() - Prefs.lastBackup
-            if (since > 14L * 86_400_000) {
+            val noRecovery = remember { !Vault.hasRecovery() }
+            if (noRecovery) {
+                Surface(color = C.danger.copy(alpha = 0.12f), shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { onBackup() }) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Warning, null, tint = C.danger); HSpace(10)
+                        Text("אין קוד שחזור. אם תשכח את הסיסמה הראשית – הכול יאבד. לחץ ליצירה בהגדרות.", color = C.text, fontSize = 13.sp)
+                    }
+                }
+            } else if (since > 14L * 86_400_000) {
                 Surface(color = C.warn.copy(alpha = 0.12f), shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { onBackup() }) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
