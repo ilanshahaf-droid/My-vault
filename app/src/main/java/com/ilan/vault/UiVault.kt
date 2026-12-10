@@ -102,6 +102,7 @@ fun MainScreen(act: MainActivity, onWiped: () -> Unit) {
     }
     BackHandler(enabled = route != Route.Tabs) { route = Route.Tabs }
     if (Session.mustSetPassword) NewPasswordDialog()
+    ReplaceDoneHost()
 
     when (val r = route) {
         is Route.Detail -> DetailScreen(r.id, onBack = { route = Route.Tabs }, onEdit = { route = Route.Edit(r.id) })
@@ -314,6 +315,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onEdit: () -> Unit) {
                 if (e.password.isNotEmpty()) {
                     FieldRow("סיסמה", e.password, secret = true)
                     StrengthBar(e.password)
+                    if (needsReplace(e)) ReplacePasswordButton(e, big = true)
                 }
                 if (e.username.isEmpty() && e.password.isEmpty()) Text("אין שם משתמש או סיסמה", color = C.muted)
             }

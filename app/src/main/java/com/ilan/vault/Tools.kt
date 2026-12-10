@@ -281,7 +281,7 @@ object Clip {
     private val handler = Handler(Looper.getMainLooper())
     private var pending: Runnable? = null
 
-    fun copy(ctx: Context, label: String, text: String, sensitive: Boolean = true) {
+    fun copy(ctx: Context, label: String, text: String, sensitive: Boolean = true, seconds: Int? = null) {
         val cm = ctx.getSystemService(ClipboardManager::class.java) ?: return
         val clip = ClipData.newPlainText(label, text)
         if (sensitive) clip.description.extras = PersistableBundle().apply {
@@ -291,7 +291,7 @@ object Clip {
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "$label הועתק", Toast.LENGTH_SHORT).show()
         if (!sensitive) return
         pending?.let { handler.removeCallbacks(it) }
-        val sec = Prefs.clipSec
+        val sec = seconds ?: Prefs.clipSec
         if (sec <= 0) return
         val r = Runnable {
             try {

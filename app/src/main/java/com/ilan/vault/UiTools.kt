@@ -155,7 +155,7 @@ fun HealthTab(onOpen: (String) -> Unit) {
                 }
             }
         }
-        HealthSection("סיסמאות חלשות", "קלות לניחוש. כדאי להחליף בסיסמה מהמחולל.", C.danger, r.weak, onOpen)
+        HealthSection("סיסמאות חלשות", "קלות לניחוש. \"החלף\" יוצר סיסמה חזקה ומעתיק אותה.", C.danger, r.weak, onOpen, replace = true)
         if (r.reused.isNotEmpty()) {
             SectionTitle("סיסמאות שחוזרות על עצמן · ${r.reused.sumOf { it.size }}")
             Text("אם אתר אחד ייפרץ – כל האחרים עם אותה סיסמה בסכנה.", color = C.muted, fontSize = 13.sp)
@@ -163,7 +163,7 @@ fun HealthTab(onOpen: (String) -> Unit) {
             r.reused.forEach { group ->
                 CardBox(Modifier.padding(bottom = 8.dp)) {
                     Text("${group.size} חשבונות עם אותה סיסמה", color = C.warn, fontSize = 13.sp)
-                    group.forEach { e -> EntryLine(e, onOpen) }
+                    group.forEach { e -> EntryLine(e, onOpen, replace = true) }
                 }
             }
         }
@@ -173,16 +173,16 @@ fun HealthTab(onOpen: (String) -> Unit) {
 }
 
 @Composable
-private fun HealthSection(title: String, sub: String, color: androidx.compose.ui.graphics.Color, list: List<Entry>, onOpen: (String) -> Unit) {
+private fun HealthSection(title: String, sub: String, color: androidx.compose.ui.graphics.Color, list: List<Entry>, onOpen: (String) -> Unit, replace: Boolean = false) {
     if (list.isEmpty()) return
     SectionTitle("$title · ${list.size}")
     Text(sub, color = C.muted, fontSize = 13.sp)
     VSpace(8)
-    CardBox { list.forEach { e -> EntryLine(e, onOpen, color) } }
+    CardBox { list.forEach { e -> EntryLine(e, onOpen, color, replace) } }
 }
 
 @Composable
-private fun EntryLine(e: Entry, onOpen: (String) -> Unit, dot: androidx.compose.ui.graphics.Color? = null) {
+private fun EntryLine(e: Entry, onOpen: (String) -> Unit, dot: androidx.compose.ui.graphics.Color? = null, replace: Boolean = false) {
     Row(Modifier.fillMaxWidth().clickable { onOpen(e.id) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Avatar(e.displayTitle, 32); HSpace(10)
         Column(Modifier.weight(1f)) {
@@ -191,7 +191,8 @@ private fun EntryLine(e: Entry, onOpen: (String) -> Unit, dot: androidx.compose.
         }
         if (dot != null) { Dot(dot); HSpace(6) }
         Text(PwTools.labels[PwTools.score(e.password)], color = C.strength[PwTools.score(e.password)], fontSize = 12.sp)
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = C.muted)
+        if (replace) ReplacePasswordButton(e)
+        else Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = C.muted)
     }
 }
 
@@ -302,7 +303,7 @@ fun SettingsTab(act: MainActivity, onImport: (String) -> Unit, onWiped: () -> Un
             SettingLink("מחיקת כל הכספת", C.danger) { dialog = "wipe" }
         }
         VSpace(16)
-        Text("הכספת שלי 1.4 · הצפנה מקצה לקצה · AES-256-GCM · PBKDF2-SHA256 ‏600,000 סבבים",
+        Text("הכספת שלי 1.5 · הצפנה מקצה לקצה · AES-256-GCM · PBKDF2-SHA256 ‏600,000 סבבים",
             color = C.muted, fontSize = 11.sp, modifier = Modifier.fillMaxWidth())
         VSpace(30)
     }
