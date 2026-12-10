@@ -303,7 +303,7 @@ fun SettingsTab(act: MainActivity, onImport: (String) -> Unit, onWiped: () -> Un
             SettingLink("מחיקת כל הכספת", C.danger) { dialog = "wipe" }
         }
         VSpace(16)
-        Text("הכספת שלי 1.5 · הצפנה מקצה לקצה · AES-256-GCM · PBKDF2-SHA256 ‏600,000 סבבים",
+        Text("הכספת שלי 1.6 · הצפנה מקצה לקצה · AES-256-GCM · PBKDF2-SHA256 ‏600,000 סבבים",
             color = C.muted, fontSize = 11.sp, modifier = Modifier.fillMaxWidth())
         VSpace(30)
     }

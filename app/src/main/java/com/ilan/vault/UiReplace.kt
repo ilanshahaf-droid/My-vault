@@ -81,14 +81,26 @@ fun ReplaceDoneHost() {
     val ctx = LocalContext.current
     val d = ReplaceFlow.done ?: return
     val old = d.old; val pw = d.pw
-    val site = Session.get(d.id)?.url ?: ""
+    val entry = Session.get(d.id)
+    // where to go to change it: the site, else the app, else a Google search for the change-password page
+    val target: Pair<String, Intent> = remember(d.id) {
+        val site = entry?.url ?: ""
+        val pkg = entry?.packageName ?: ""
+        val launch = if (pkg.isNotBlank()) ctx.packageManager.getLaunchIntentForPackage(pkg) else null
+        when {
+            site.isNotBlank() -> "פתח את האתר" to Intent(Intent.ACTION_VIEW, Uri.parse(if (site.contains("://")) site else "https://$site"))
+            launch != null -> "פתח את האפליקציה" to launch
+            else -> "חפש בגוגל" to Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" +
+                Uri.encode("${entry?.displayTitle ?: ""} שינוי סיסמה")))
+        }
+    }
     AlertDialog(
         onDismissRequest = { ReplaceFlow.done = null },
         icon = { Icon(Icons.Default.CheckCircle, null, tint = C.good) },
         title = { Text("נשמר. עכשיו באתר:") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Step(1, "נכנסים לחשבון ← \"שינוי סיסמה\"")
+                Step(1, if (target.first == "פתח את האפליקציה") "באפליקציה: הגדרות / פרופיל ← \"שינוי סיסמה\"" else "נכנסים לחשבון ← \"שינוי סיסמה\"")
                 Step(2, "סיסמה נוכחית: \"העתק ישנה\" כאן למטה")
                 Step(3, "סיסמה חדשה: הדבק – היא כבר מועתקת")
                 Text(coloredPassword(pw), style = MonoStyle, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
@@ -105,14 +117,12 @@ fun ReplaceDoneHost() {
             }
         },
         confirmButton = {
-            if (site.isNotBlank()) TextButton(onClick = {
+            TextButton(onClick = {
                 Session.keepAlive = true
-                try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(if (site.contains("://")) site else "https://$site"))) }
-                catch (_: Exception) { Session.keepAlive = false }
-            }) { Text("פתח את האתר") }
-            else TextButton(onClick = { ReplaceFlow.done = null }) { Text("סיימתי") }
+                try { ctx.startActivity(target.second) } catch (_: Exception) { Session.keepAlive = false }
+            }) { Text(target.first) }
         },
-        dismissButton = { if (site.isNotBlank()) TextButton(onClick = { ReplaceFlow.done = null }) { Text("סיימתי") } },
+        dismissButton = { TextButton(onClick = { ReplaceFlow.done = null }) { Text("סיימתי") } },
     )
 }
 
