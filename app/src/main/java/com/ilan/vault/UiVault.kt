@@ -293,7 +293,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onEdit: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         BackBar(e.displayTitle, onBack) {
-            IconButton(onClick = { Session.upsert(e.copy(favorite = !e.favorite)) }) {
+            IconButton(onClick = { Session.upsert(e.copy(favorite = !e.favorite, updated = System.currentTimeMillis())) }) {
                 Icon(if (e.favorite) Icons.Default.Star else Icons.Default.StarBorder, "מועדף", tint = if (e.favorite) C.warn else C.muted)
             }
             IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, "עריכה") }

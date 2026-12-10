@@ -66,6 +66,7 @@ fun SetupScreen(act: FragmentActivity, onDone: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var askBio by remember { mutableStateOf(false) }
     var askRecovery by remember { mutableStateOf(false) }
+    var restore by remember { mutableStateOf(false) }
     fun afterRecovery() { if (Bio.available(act)) askBio = true else onDone() }
     val score = PwTools.score(pw)
     val ok = pw.length >= 10 && score >= 2 && pw == pw2 && understood
@@ -115,6 +116,16 @@ fun SetupScreen(act: FragmentActivity, onDone: () -> Unit) {
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = C.text, strokeWidth = 2.dp)
             else Text("יצירת הכספת", fontSize = 16.sp)
         }
+        VSpace(12)
+        OutlinedButton(
+            onClick = { restore = true }, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = C.accent),
+        ) { Text("יש לי כבר כספת מסונכרנת (טלפון חדש)", fontSize = 15.sp) }
+    }
+
+    if (restore) RestoreFromCloud(onDismiss = { restore = false }) {
+        restore = false
+        if (Bio.available(act)) askBio = true else onDone()
     }
 
     if (askRecovery) RecoveryDialog(

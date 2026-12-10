@@ -70,10 +70,14 @@ object Session {
     /** Set while we open a system screen (file picker, camera) so leaving the app doesn't lock it. */
     @Volatile var keepAlive = false
 
-    fun open(dek: ByteArray, list: List<Entry>) {
-        key?.fill(0)
+    /** id -> deletion time, so a deletion on one device also reaches the others. */
+    val tombstones = HashMap<String, Long>()
+
+    fun open(dek: ByteArray, list: List<Entry>, tomb: Map<String, Long> = emptyMap()) {
+        if (key !== dek) key?.fill(0)
         key = dek
         entries.clear(); entries.addAll(list)
+        tombstones.clear(); tombstones.putAll(tomb)
         unlocked = true
     }
 
@@ -82,6 +86,7 @@ object Session {
         key?.fill(0)
         key = null
         entries.clear()
+        tombstones.clear()
         unlocked = false
         mustSetPassword = false
     }
@@ -97,7 +102,9 @@ object Session {
     }
 
     fun delete(id: String) {
-        entries.removeAll { it.id == id }; Vault.save()
+        entries.removeAll { it.id == id }
+        tombstones[id] = System.currentTimeMillis()
+        Vault.save()
     }
 
     fun get(id: String): Entry? = entries.firstOrNull { it.id == id }
@@ -138,6 +145,24 @@ object Prefs {
     var recoveryEmail: String
         get() = sp.getString("recEmail", "") ?: ""
         set(v) = sp.edit().putString("recEmail", v).apply()
+    var syncEmail: String
+        get() = sp.getString("syncEmail", "") ?: ""
+        set(v) = sp.edit().putString("syncEmail", v).apply()
+    var syncRefresh: String
+        get() = sp.getString("syncRefresh", "") ?: ""
+        set(v) = sp.edit().putString("syncRefresh", v).apply()
+    var syncAccess: String
+        get() = sp.getString("syncAccess", "") ?: ""
+        set(v) = sp.edit().putString("syncAccess", v).apply()
+    var syncExp: Long
+        get() = sp.getLong("syncExp", 0)
+        set(v) = sp.edit().putLong("syncExp", v).apply()
+    var syncUser: String
+        get() = sp.getString("syncUser", "") ?: ""
+        set(v) = sp.edit().putString("syncUser", v).apply()
+    var lastSync: Long
+        get() = sp.getLong("lastSync", 0)
+        set(v) = sp.edit().putLong("lastSync", v).apply()
     var failCount: Int
         get() = sp.getInt("fails", 0)
         set(v) = sp.edit().putInt("fails", v).apply()

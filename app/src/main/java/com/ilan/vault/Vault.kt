@@ -43,6 +43,7 @@ object Vault {
         val w = Crypto.seal(kek, dek, "dek"); kek.fill(0)
         val meta = JSONObject().put("v", 1).put("kdf", "pbkdf2-sha256").put("iter", Crypto.KDF_ITERATIONS)
             .put("salt", Crypto.b64(salt)).put("wIv", Crypto.b64(w.iv)).put("wCt", Crypto.b64(w.ct))
+            .put("kUpdated", System.currentTimeMillis())
         writeAtomic(metaFile, meta.toString())
         Session.open(dek, emptyList())
         save()
@@ -80,7 +81,8 @@ object Vault {
         val kek = Crypto.deriveKey(normalizeCode(code).toCharArray(), salt, RECOVERY_ITER)
         val w = Crypto.seal(kek, dek, "dek"); kek.fill(0)
         writeAtomic(metaFile, readMeta().put("rSalt", Crypto.b64(salt)).put("rIter", RECOVERY_ITER)
-            .put("rIv", Crypto.b64(w.iv)).put("rCt", Crypto.b64(w.ct)).put("rCreated", System.currentTimeMillis()).toString())
+            .put("rIv", Crypto.b64(w.iv)).put("rCt", Crypto.b64(w.ct)).put("rCreated", System.currentTimeMillis()).put("kUpdated", System.currentTimeMillis()).toString())
+        Sync.schedule()
     }
 
     fun unwrapWithRecovery(code: String): ByteArray? = unwrapRec(readMeta(), code)
@@ -93,27 +95,83 @@ object Vault {
         } catch (_: Exception) { null } finally { kek.fill(0) }
     }
 
-    fun unlockWithKey(dek: ByteArray) = Session.open(dek, loadEntries(dek))
+    class Data(val entries: List<Entry>, val tomb: Map<String, Long>)
 
-    private fun loadEntries(dek: ByteArray): List<Entry> {
-        if (!dataFile.exists()) return emptyList()
+    fun unlockWithKey(dek: ByteArray) {
+        val d = loadData(dek)
+        Session.open(dek, d.entries, d.tomb)
+        Sync.schedule()
+    }
+
+    private fun loadData(dek: ByteArray): Data {
+        if (!dataFile.exists()) return Data(emptyList(), emptyMap())
         val o = JSONObject(dataFile.readText())
         val plain = Crypto.open(dek, Crypto.unb64(o.getString("iv")), Crypto.unb64(o.getString("ct")), "data")
-        return parseEntries(String(plain, Charsets.UTF_8))
+        return parseData(String(plain, Charsets.UTF_8))
     }
 
-    private fun parseEntries(json: String): List<Entry> {
-        val arr = JSONObject(json).getJSONArray("entries")
-        return (0 until arr.length()).map { Entry.fromJson(arr.getJSONObject(it)) }
+    fun parseData(json: String): Data {
+        val root = JSONObject(json)
+        val arr = root.getJSONArray("entries")
+        val t = root.optJSONObject("deleted")
+        val tomb = HashMap<String, Long>()
+        if (t != null) t.keys().forEach { k -> tomb[k] = t.optLong(k) }
+        return Data((0 until arr.length()).map { Entry.fromJson(arr.getJSONObject(it)) }, tomb)
     }
 
-    private fun entriesJson(list: List<Entry>): ByteArray =
-        JSONObject().put("entries", JSONArray(list.map { it.toJson() })).toString().toByteArray(Charsets.UTF_8)
+    private fun parseEntries(json: String): List<Entry> = parseData(json).entries
 
+    fun dataJson(list: List<Entry>, tomb: Map<String, Long>): ByteArray {
+        val t = JSONObject(); tomb.forEach { (k, v) -> t.put(k, v) }
+        return JSONObject().put("entries", JSONArray(list.map { it.toJson() })).put("deleted", t)
+            .toString().toByteArray(Charsets.UTF_8)
+    }
+
+    private fun entriesJson(list: List<Entry>): ByteArray = dataJson(list, Session.tombstones.toMap())
+
+    /** Writes the current session to disk (and to the cloud, if sync is on). */
     fun save() {
+        saveLocal()
+        Sync.schedule()
+    }
+
+    fun saveLocal() {
         val dek = Session.key ?: return
         val s = Crypto.seal(dek, entriesJson(Session.entries.toList()), "data")
         writeAtomic(dataFile, JSONObject().put("v", 1).put("iv", Crypto.b64(s.iv)).put("ct", Crypto.b64(s.ct)).toString())
+    }
+
+    // ---- sync helpers (the cloud copy has exactly the backup-file format) ----
+    fun localKUpdated(): Long = if (exists()) readMeta().optLong("kUpdated", 0) else 0
+
+    /** Decrypts a cloud/backup blob with a known vault key. Throws if the key doesn't fit. */
+    fun openBlob(o: JSONObject, dek: ByteArray): Data {
+        val plain = Crypto.open(dek, Crypto.unb64(o.getString("iv")), Crypto.unb64(o.getString("ct")), "backup")
+        return parseData(String(plain, Charsets.UTF_8))
+    }
+
+    /** Unwraps a cloud/backup blob's vault key with the master password or the recovery code. */
+    fun unwrapBlob(o: JSONObject, secret: String): ByteArray? = unwrapPw(o, secret.toCharArray()) ?: unwrapRec(o, secret)
+
+    private val keyFields = listOf("kdf", "iter", "salt", "wIv", "wCt", "rSalt", "rIter", "rIv", "rCt", "rCreated", "kUpdated")
+
+    /** Takes the password / recovery-code wrappers from a newer cloud copy (e.g. password changed elsewhere). */
+    fun adoptWrappers(o: JSONObject, dropBio: Boolean = false) {
+        val m = if (exists()) readMeta() else JSONObject().put("v", 1)
+        listOf("rSalt", "rIter", "rIv", "rCt", "rCreated").forEach { m.remove(it) }
+        keyFields.forEach { k -> if (o.has(k)) m.put(k, o.get(k)) }
+        if (dropBio) { m.remove("bIv"); m.remove("bCt"); Bio.deleteKey() }
+        writeAtomic(metaFile, m.toString())
+    }
+
+    /** New phone: build the local vault from the cloud copy. Returns false on a wrong password / code. */
+    fun restoreFromBlob(o: JSONObject, secret: String): Boolean {
+        val dek = unwrapBlob(o, secret) ?: return false
+        val d = openBlob(o, dek)
+        adoptWrappers(o, dropBio = true)
+        Session.open(dek, d.entries, d.tomb)
+        saveLocal()
+        return true
     }
 
     fun changePassword(old: CharArray, new: CharArray): Boolean {
@@ -134,8 +192,9 @@ object Vault {
         val kek = Crypto.deriveKey(new, salt, Crypto.KDF_ITERATIONS)
         val w = Crypto.seal(kek, dek, "dek"); kek.fill(0)
         m.put("iter", Crypto.KDF_ITERATIONS).put("salt", Crypto.b64(salt))
-            .put("wIv", Crypto.b64(w.iv)).put("wCt", Crypto.b64(w.ct))
+            .put("wIv", Crypto.b64(w.iv)).put("wCt", Crypto.b64(w.ct)).put("kUpdated", System.currentTimeMillis())
         writeAtomic(metaFile, m.toString())
+        Sync.schedule()
     }
 
     // ---- biometric wrap of the vault key ----
