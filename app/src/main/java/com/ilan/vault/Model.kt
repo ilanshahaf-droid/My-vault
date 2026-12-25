@@ -148,12 +148,17 @@ object Prefs {
     var syncEmail: String
         get() = sp.getString("syncEmail", "") ?: ""
         set(v) = sp.edit().putString("syncEmail", v).apply()
+    // Sync tokens are encrypted with a hardware Keystore key that never leaves this phone.
+    // After a phone-to-phone transfer they can't be decrypted, so sync simply asks to sign in again.
     var syncRefresh: String
-        get() = sp.getString("syncRefresh", "") ?: ""
-        set(v) = sp.edit().putString("syncRefresh", v).apply()
+        get() = TokenBox.read(sp, "syncRefresh")
+        set(v) = TokenBox.write(sp, "syncRefresh", v)
     var syncAccess: String
-        get() = sp.getString("syncAccess", "") ?: ""
-        set(v) = sp.edit().putString("syncAccess", v).apply()
+        get() = TokenBox.read(sp, "syncAccess")
+        set(v) = TokenBox.write(sp, "syncAccess", v)
+    var linkRequestedAt: Long
+        get() = sp.getLong("linkReq", 0)
+        set(v) = sp.edit().putLong("linkReq", v).apply()
     var syncExp: Long
         get() = sp.getLong("syncExp", 0)
         set(v) = sp.edit().putLong("syncExp", v).apply()
@@ -196,20 +201,55 @@ object Domains {
     fun packageFromAndroidUrl(url: String): String =
         Regex("^android://[^@]*@([A-Za-z0-9_.]+)").find(url.trim())?.groupValues?.get(1) ?: ""
 
+    /**
+     * Strict match only: same site (registrable domain) in a browser, or the exact package name in an app.
+     * Anything looser goes through the phishing warning in the picker.
+     */
     fun matches(e: Entry, pkg: String?, webDomain: String?): Boolean {
         if (!webDomain.isNullOrBlank()) {
             val h = hostOf(e.url)
             return h.isNotEmpty() && base(h) == base(webDomain)
         }
-        if (!pkg.isNullOrBlank() && pkg !in browsers) {
-            if (e.packageName == pkg) return true
-            // loose match: "com.facebook.katana" vs entry for facebook.com
-            val h = hostOf(e.url)
-            if (h.isNotEmpty()) {
-                val name = base(h).substringBefore('.')
-                if (name.length >= 4 && pkg.split('.').any { it == name }) return true
-            }
-        }
-        return false
+        return !pkg.isNullOrBlank() && pkg !in browsers && e.packageName == pkg
+    }
+
+}
+
+/** AES-GCM with a non-exportable Android Keystore key (no user auth needed) for the sync tokens. */
+object TokenBox {
+    private const val ALIAS = "sync_token_key"
+
+    private fun key(): javax.crypto.SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? javax.crypto.SecretKey)?.let { return it }
+        val g = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        g.init(android.security.keystore.KeyGenParameterSpec.Builder(ALIAS,
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build())
+        return g.generateKey()
+    }
+
+    fun write(sp: SharedPreferences, name: String, value: String) {
+        if (value.isEmpty()) { sp.edit().remove(name).apply(); return }
+        val stored = try {
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, key())
+            "e1:" + Crypto.b64(c.iv) + ":" + Crypto.b64(c.doFinal(value.toByteArray(Charsets.UTF_8)))
+        } catch (_: Exception) { "" } // no Keystore → don't keep the token at all
+        sp.edit().putString(name, stored).apply()
+    }
+
+    fun read(sp: SharedPreferences, name: String): String {
+        val raw = sp.getString(name, "") ?: ""
+        if (raw.isEmpty()) return ""
+        if (!raw.startsWith("e1:")) { write(sp, name, raw); return raw } // migrate an old plain token
+        return try {
+            val parts = raw.split(":")
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.DECRYPT_MODE, key(), javax.crypto.spec.GCMParameterSpec(128, Crypto.unb64(parts[1])))
+            String(c.doFinal(Crypto.unb64(parts[2])), Charsets.UTF_8)
+        } catch (_: Exception) { sp.edit().remove(name).apply(); "" }
     }
 }

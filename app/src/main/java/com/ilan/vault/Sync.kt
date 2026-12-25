@@ -76,7 +76,7 @@ object Sync {
     fun requestLink(email: String): String? = try {
         val r = http("POST", "/auth/v1/otp?redirect_to=" + java.net.URLEncoder.encode(REDIRECT, "UTF-8"),
             JSONObject().put("email", email.trim()).put("create_user", true).toString(), null)
-        if (r.code in 200..299) { Prefs.syncEmail = email.trim(); null } else errMsg(r)
+        if (r.code in 200..299) { Prefs.syncEmail = email.trim(); Prefs.linkRequestedAt = System.currentTimeMillis(); null } else errMsg(r)
     } catch (_: Exception) { "אין חיבור לאינטרנט" }
 
     /** Handles myvault://auth#access_token=…&refresh_token=… (or an error). Returns an error message or null. */
@@ -89,12 +89,30 @@ object Sync {
         val claims = try {
             JSONObject(String(android.util.Base64.decode(access.split('.')[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)))
         } catch (_: Exception) { return "הקישור לא תקין" }
-        storeSession(JSONObject().put("access_token", access).put("refresh_token", refresh)
-            .put("expires_in", p["expires_in"]?.toLongOrNull() ?: 3600).put("user", JSONObject().put("id", claims.optString("sub"))))
-        claims.optString("email").takeIf { it.isNotBlank() }?.let { Prefs.syncEmail = it }
-        loginTick++
+        val session = JSONObject().put("access_token", access).put("refresh_token", refresh)
+            .put("expires_in", p["expires_in"]?.toLongOrNull() ?: 3600).put("user", JSONObject().put("id", claims.optString("sub")))
+        val email = claims.optString("email")
+        val asked = System.currentTimeMillis() - Prefs.linkRequestedAt < 2 * 3600_000L
+        pending = Pending(session, email, asked, email.equals(Prefs.syncEmail, ignoreCase = true))
         return null
     }
+
+    /** A sign-in link arrived; nothing is stored or uploaded until the user confirms the account. */
+    class Pending(val session: JSONObject, val email: String, val askedHere: Boolean, val sameEmail: Boolean)
+    var pending by mutableStateOf<Pending?>(null)
+
+    fun confirmPending() {
+        val p = pending ?: return
+        pending = null
+        storeSession(p.session)
+        if (p.email.isNotBlank()) Prefs.syncEmail = p.email
+        Prefs.linkRequestedAt = 0
+        conflict = null; error = null
+        loginTick++
+        schedule()
+    }
+
+    fun rejectPending() { pending = null }
 
     /** The link was opened on another device: paste it here and we follow it ourselves. */
     fun loginWithPastedLink(link: String): String? = try {

@@ -65,7 +65,7 @@ fun SyncLoginDialog(onDismiss: () -> Unit, onLoggedIn: () -> Unit) {
         scope.launch {
             val e = withContext(Dispatchers.IO) { Sync.loginWithPastedLink(pasted) }
             busy = false
-            if (e == null) onLoggedIn() else err = e
+            if (e != null) err = e // success → the confirm dialog, then loginTick closes this one
         }
     }
 
@@ -197,4 +197,27 @@ fun RestoreFromCloud(onDismiss: () -> Unit, onDone: () -> Unit) {
             confirmButton = { TextButton(onClick = { Sync.logout(); onDismiss() }) { Text("סגור") } },
         )
     }
+}
+
+/** Asks before a sign-in link may become this vault's sync account (guards against a planted link). */
+@Composable
+fun SyncConfirmHost() {
+    val p = Sync.pending ?: return
+    val warn = !p.askedHere || !p.sameEmail
+    AlertDialog(
+        onDismissRequest = {},
+        icon = { Icon(Icons.Default.Sync, null, tint = if (warn) C.warn else C.accent) },
+        title = { Text("לחבר את הכספת לחשבון הזה?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(p.email.ifBlank { "(מייל לא ידוע)" }, color = C.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, style = LtrStyle)
+                Text("הכספת המוצפנת תסונכרן עם החשבון הזה.", color = C.muted, fontSize = 14.sp)
+                if (!p.askedHere) Text("⚠️ לא ביקשת קישור כניסה מהטלפון הזה בשעתיים האחרונות.", color = C.warn, fontSize = 14.sp)
+                else if (!p.sameEmail) Text("⚠️ זה לא המייל שהקלדת כשביקשת את הקישור.", color = C.warn, fontSize = 14.sp)
+                if (warn) Text("אם לא אתה לחצת על הקישור – בחר \"לא לחבר\".", color = C.warn, fontSize = 13.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = { Sync.confirmPending() }) { Text("כן, זה החשבון שלי", color = if (warn) C.warn else C.accent) } },
+        dismissButton = { TextButton(onClick = { Sync.rejectPending() }) { Text("לא לחבר") } },
+    )
 }

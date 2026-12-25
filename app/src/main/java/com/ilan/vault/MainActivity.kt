@@ -32,9 +32,8 @@ class MainActivity : FragmentActivity() {
         val data = i?.data
         if (data != null && data.scheme == "myvault") {
             val err = Sync.completeFromRedirect(data.toString())
-            android.widget.Toast.makeText(this, err ?: "התחברת לסנכרון ✓", android.widget.Toast.LENGTH_LONG).show()
+            if (err != null) android.widget.Toast.makeText(this, err, android.widget.Toast.LENGTH_LONG).show()
             i.data = null
-            if (err == null) Sync.schedule()
             return
         }
         if (i == null || !i.getBooleanExtra(EXTRA_SAVE, false)) return
@@ -76,6 +75,7 @@ class MainActivity : FragmentActivity() {
 @Composable
 fun VaultApp(act: MainActivity) {
     var exists by remember { mutableStateOf(Vault.exists()) }
+    SyncConfirmHost()
     when {
         !exists -> SetupScreen(act) { exists = true }
         !Session.unlocked -> UnlockScreen(act, subtitle = if (act.prefill != null) "פתח כדי לשמור את הסיסמה החדשה" else null)

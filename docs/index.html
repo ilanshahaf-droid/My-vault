@@ -80,8 +80,9 @@ const root = document.getElementById("root");
 // ---------------------------------------------------------------- state
 let S = {
   email: localStorage.getItem("mv_email") || "",
-  refresh: localStorage.getItem("mv_refresh") || "",
-  access: "", exp: 0, uid: localStorage.getItem("mv_uid") || "",
+  // The sync token lives only for this browser tab (sessionStorage), never in shared localStorage.
+  refresh: sessionStorage.getItem("mv_refresh") || "",
+  access: "", exp: 0, uid: sessionStorage.getItem("mv_uid") || "",
   blob: null, version: null,          // last downloaded cloud copy
   dek: null,                          // CryptoKey (memory only)
   entries: [], tomb: {},
@@ -151,7 +152,7 @@ async function api(method, path, body, auth) {
 function storeSession(j) {
   S.access = j.access_token; S.refresh = j.refresh_token; S.exp = Date.now() + (j.expires_in || 3600) * 1000 - 60000;
   if (j.user && j.user.id) S.uid = j.user.id;
-  localStorage.setItem("mv_refresh", S.refresh); localStorage.setItem("mv_uid", S.uid);
+  sessionStorage.setItem("mv_refresh", S.refresh); sessionStorage.setItem("mv_uid", S.uid);
 }
 async function token() {
   if (S.access && Date.now() < S.exp) return S.access;
@@ -165,7 +166,7 @@ async function fetchRemote() {
   return { blob: JSON.parse(rows[0].blob), version: rows[0].version };
 }
 function logout() {
-  localStorage.removeItem("mv_refresh"); localStorage.removeItem("mv_uid");
+  sessionStorage.removeItem("mv_refresh"); sessionStorage.removeItem("mv_uid");
   S.refresh = ""; S.access = ""; S.uid = ""; lock(); renderLogin();
 }
 
@@ -289,6 +290,7 @@ function renderLogin(msg = "") {
       try {
         S.email = inp.value.trim(); if (!S.email.includes("@")) throw new Error("כתובת מייל לא תקינה");
         localStorage.setItem("mv_email", S.email);
+        localStorage.setItem("mv_link_req", String(Date.now()));
         await api("POST", "/auth/v1/otp?redirect_to=" + encodeURIComponent(SITE), { email: S.email, create_user: false });
         sent = true; draw(); return;
       } catch (e) {
@@ -308,6 +310,13 @@ function takeLinkLogin() {
   if (h.get("error_description")) return /expired|invalid/i.test(h.get("error_description")) ? "הקישור כבר שומש או שפג תוקפו – שלח קישור חדש" : h.get("error_description");
   try {
     const claims = JSON.parse(atob(h.get("access_token").split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    // a link nobody asked for from this browser, or for another address → ask before using it
+    const asked = Date.now() - (+localStorage.getItem("mv_link_req") || 0) < 2 * 3600 * 1000;
+    const same = (claims.email || "").toLowerCase() === (localStorage.getItem("mv_email") || "").toLowerCase();
+    localStorage.removeItem("mv_link_req");
+    if ((!asked || !same) && !confirm(`להתחבר לחשבון ${claims.email || "לא ידוע"}?\n\n` +
+        (!asked ? "לא ביקשת קישור כניסה מהדפדפן הזה בשעתיים האחרונות." : "זה לא המייל שהקלדת.") + "\nאם לא אתה לחצת על הקישור – בחר ביטול."))
+      return "החיבור בוטל";
     storeSession({ access_token: h.get("access_token"), refresh_token: h.get("refresh_token"), expires_in: +h.get("expires_in") || 3600, user: { id: claims.sub } });
     if (claims.email) { S.email = claims.email; localStorage.setItem("mv_email", S.email); }
     return "";
@@ -497,6 +506,7 @@ function editDialog(e) {
 // ---------------------------------------------------------------- start
 if (!crypto.subtle) root.innerHTML = `<div class="center"><div class="box"><h1>הדפדפן לא נתמך</h1><p class="muted">יש לפתוח את האתר בכתובת https.</p></div></div>`;
 else {
+  localStorage.removeItem("mv_refresh"); localStorage.removeItem("mv_uid"); // old versions kept it here
   const r = takeLinkLogin();
   if (r) renderLogin(r); else if (S.refresh) loadRemote(); else renderLogin();
 }

@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Never goes to Google's cloud backup. Moving to a new phone with Samsung Smart Switch / Google's
-     cable transfer keeps the (still encrypted) vault, so only the master password is needed there. -->
+<!--
+  Cloud backup (Google): nothing at all.
+  Phone-to-phone transfer (Smart Switch / cable): the vault files go along on purpose – they stay
+  encrypted and need the master password. Sync tokens go along too, but they are encrypted with a
+  Keystore key that stays on the old phone, so on the new phone they can't be read and sync asks to
+  sign in again. The fingerprint key doesn't transfer either.
+-->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" />
@@ -9,4 +14,8 @@
         <exclude domain="sharedpref" />
         <exclude domain="external" />
     </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="." />
+        <include domain="sharedpref" path="." />
+    </device-transfer>
 </data-extraction-rules>
