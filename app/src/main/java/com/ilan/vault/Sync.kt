@@ -93,17 +93,17 @@ object Sync {
             .put("expires_in", p["expires_in"]?.toLongOrNull() ?: 3600).put("user", JSONObject().put("id", claims.optString("sub")))
         val email = claims.optString("email")
         val asked = System.currentTimeMillis() - Prefs.linkRequestedAt < 2 * 3600_000L
-        pending = Pending(session, email, asked, email.equals(Prefs.syncEmail, ignoreCase = true))
+        pendingLogin = Pending(session, email, asked, email.equals(Prefs.syncEmail, ignoreCase = true))
         return null
     }
 
     /** A sign-in link arrived; nothing is stored or uploaded until the user confirms the account. */
     class Pending(val session: JSONObject, val email: String, val askedHere: Boolean, val sameEmail: Boolean)
-    var pending by mutableStateOf<Pending?>(null)
+    var pendingLogin by mutableStateOf<Pending?>(null)
 
     fun confirmPending() {
-        val p = pending ?: return
-        pending = null
+        val p = pendingLogin ?: return
+        pendingLogin = null
         storeSession(p.session)
         if (p.email.isNotBlank()) Prefs.syncEmail = p.email
         Prefs.linkRequestedAt = 0
@@ -112,7 +112,7 @@ object Sync {
         schedule()
     }
 
-    fun rejectPending() { pending = null }
+    fun rejectPending() { pendingLogin = null }
 
     /** The link was opened on another device: paste it here and we follow it ourselves. */
     fun loginWithPastedLink(link: String): String? = try {

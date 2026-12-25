@@ -202,7 +202,7 @@ fun RestoreFromCloud(onDismiss: () -> Unit, onDone: () -> Unit) {
 /** Asks before a sign-in link may become this vault's sync account (guards against a planted link). */
 @Composable
 fun SyncConfirmHost() {
-    val p = Sync.pending ?: return
+    val p = Sync.pendingLogin ?: return
     val warn = !p.askedHere || !p.sameEmail
     AlertDialog(
         onDismissRequest = {},
