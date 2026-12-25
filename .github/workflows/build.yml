@@ -19,17 +19,17 @@ jobs:
         with:
           gradle-version: 8.9
       - name: Build phone app
-        run: gradle :app:assembleDebug --no-daemon
+        run: gradle :app:assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: vault-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
       - name: Publish APK to the 'latest' release (fixed download link)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --cleanup-tag -y || true
           sleep 5
-          cp app/build/outputs/apk/debug/app-debug.apk my-vault.apk
+          cp app/build/outputs/apk/release/app-release.apk my-vault.apk
           gh release create latest my-vault.apk --target "${{ github.sha }}" --title "latest" --notes "Latest build: ${{ github.sha }}"
           gh release edit latest --draft=false || true

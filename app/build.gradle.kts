@@ -6,23 +6,37 @@ plugins {
 
 android {
     namespace = "com.ilan.vault"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.ilan.vault"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 7
-        versionName = "1.6"
+        targetSdk = 35
+        versionCode = 8
+        versionName = "1.7"
     }
 
-    // Fixed keystore so every CI build has the same signature (updates install over the old version)
+    // Same key as earlier builds so this one installs over them.
+    // TODO stage 2: move to a private key kept only in GitHub Secrets.
     signingConfigs {
-        getByName("debug") {
+        create("vault") {
             storeFile = file("vault.keystore")
             storePassword = "vaultstore"
             keyAlias = "vault"
             keyPassword = "vaultstore"
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("vault")
+        }
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("vault")
         }
     }
 
