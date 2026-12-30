@@ -12,18 +12,22 @@ android {
         applicationId = "com.ilan.vault"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.7.1"
+        versionCode = 10
+        versionName = "1.8.0"
     }
 
-    // Same key as earlier builds so this one installs over them.
-    // TODO stage 2: move to a private key kept only in GitHub Secrets.
+    // Private signing key, supplied by CI from GitHub Secrets. Never in the repo.
+    // Without the env vars (local dev) release builds stay unsigned.
     signingConfigs {
-        create("vault") {
-            storeFile = file("vault.keystore")
-            storePassword = "vaultstore"
-            keyAlias = "vault"
-            keyPassword = "vaultstore"
+        val ksPath = System.getenv("VAULT_KEYSTORE_PATH")
+        if (!ksPath.isNullOrBlank()) {
+            create("vault") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("VAULT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("VAULT_KEY_ALIAS")
+                keyPassword = System.getenv("VAULT_KEY_PASSWORD")
+                storeType = "PKCS12"
+            }
         }
     }
 
@@ -33,10 +37,7 @@ android {
             isShrinkResources = true
             isDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("vault")
-        }
-        getByName("debug") {
-            signingConfig = signingConfigs.getByName("vault")
+            signingConfig = signingConfigs.findByName("vault")
         }
     }
 
