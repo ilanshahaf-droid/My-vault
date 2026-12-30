@@ -68,7 +68,8 @@ async function sealBlob() {
 
 // ---------------------------------------------------------------- supabase
 async function api(method, path, body, auth) {
-  const h = { apikey: KEY, "Content-Type": "application/json", Authorization: "Bearer " + (auth ? await token() : KEY) };
+  const h = { apikey: KEY, "Content-Type": "application/json" };
+  if (auth) h.Authorization = "Bearer " + await token();
   const r = await fetch(SB + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
   const text = await r.text(); let j = null; try { j = text ? JSON.parse(text) : null; } catch { }
   if (!r.ok) {

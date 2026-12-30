@@ -12,8 +12,8 @@ android {
         applicationId = "com.ilan.vault"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.7.1"
     }
 
     // Same key as earlier builds so this one installs over them.

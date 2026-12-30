@@ -52,7 +52,9 @@ object Sync {
             c.requestMethod = method
             c.connectTimeout = 15000; c.readTimeout = 20000
             c.setRequestProperty("apikey", KEY)
-            c.setRequestProperty("Authorization", "Bearer " + (token ?: KEY))
+            // The publishable key is not a JWT: it belongs only in the apikey header.
+            // Authorization carries the signed-in user's JWT, and is omitted before sign-in.
+            if (token != null) c.setRequestProperty("Authorization", "Bearer $token")
             c.setRequestProperty("Content-Type", "application/json")
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
             if (body != null) { c.doOutput = true; c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) } }
