@@ -18,7 +18,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
+      - name: Decode signing key from secrets
+        env:
+          VAULT_KEYSTORE_B64: ${{ secrets.VAULT_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$VAULT_KEYSTORE_B64" ]; then echo "VAULT_KEYSTORE_B64 secret is missing"; exit 1; fi
+          echo "$VAULT_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vault.keystore"
       - name: Build phone app
+        env:
+          VAULT_KEYSTORE_PATH: ${{ runner.temp }}/vault.keystore
+          VAULT_KEYSTORE_PASSWORD: ${{ secrets.VAULT_KEYSTORE_PASSWORD }}
+          VAULT_KEY_ALIAS: ${{ secrets.VAULT_KEY_ALIAS }}
+          VAULT_KEY_PASSWORD: ${{ secrets.VAULT_KEY_PASSWORD }}
         run: gradle :app:assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
